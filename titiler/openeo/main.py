@@ -48,6 +48,10 @@ tile_store = (
 )
 auth = get_auth(auth_settings, store=service_store)
 
+# Kept in one place so CORSMiddleware and the exception handlers - which run
+# outside it and have to reproduce its headers - cannot drift apart.
+CORS_ALLOW_CREDENTIALS = True
+
 
 def create_app():
     app = FastAPI(
@@ -71,7 +75,7 @@ def create_app():
         app.add_middleware(
             CORSMiddleware,
             allow_origins=api_settings.cors_origins,
-            allow_credentials=True,
+            allow_credentials=CORS_ALLOW_CREDENTIALS,
             allow_methods=api_settings.cors_allow_methods,
             allow_headers=["*"],
             expose_headers=["*"],
@@ -143,7 +147,11 @@ def create_app():
     )
 
     # Create exception handler instance
-    exception_handler = ExceptionHandler(logger=logging.getLogger(__name__))
+    exception_handler = ExceptionHandler(
+        logger=logging.getLogger(__name__),
+        cors_origins=api_settings.cors_origins,
+        cors_allow_credentials=CORS_ALLOW_CREDENTIALS,
+    )
 
     # Add OpenEO-specific exception handlers
     app.add_exception_handler(

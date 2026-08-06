@@ -5,7 +5,7 @@ See: https://api.openeo.org/#section/API-Principles/Error-Handling
 """
 
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -56,13 +56,65 @@ class OpenEOException(Exception):
 class ExceptionHandler:
     """Class to handle all OpenEO API exceptions."""
 
-    def __init__(self, logger: logging.Logger):
+    def __init__(
+        self,
+        logger: logging.Logger,
+        cors_origins: Optional[List[str]] = None,
+        cors_allow_credentials: bool = False,
+    ):
         """Initialize exception handler with a logger.
 
         Args:
             logger: Logger instance to log exceptions
+            cors_origins: Origins allowed by CORSMiddleware. Error responses
+                mirror this policy; see ``_cors_headers``.
+            cors_allow_credentials: Whether CORSMiddleware was configured with
+                ``allow_credentials``. Mirrored so the error path answers with
+                the same headers the middleware would have sent.
         """
         self.logger = logger
+        self.cors_origins = list(cors_origins or [])
+        self.cors_allow_credentials = cors_allow_credentials
+
+    def _cors_headers(self, request: Request) -> dict:
+        """Build CORS headers for an error response.
+
+        The handler registered against bare ``Exception`` runs in Starlette's
+        ``ServerErrorMiddleware``, which sits *outside* ``CORSMiddleware``, so
+        its responses never pick up CORS headers. Without them the browser
+        rejects the response and the client sees only "NetworkError" instead
+        of the openEO error body. The other handlers run inside
+        ``CORSMiddleware`` and would be covered already; setting the headers
+        for all of them keeps the behaviour uniform.
+
+        The headers mirror what ``CORSMiddleware.send`` would have produced for
+        the same request, so the error path neither widens a restricted
+        ``cors_origins`` allowlist nor diverges from the policy applied to
+        successful responses.
+        """
+        origin = request.headers.get("origin")
+        if not origin or not self.cors_origins:
+            return {}
+
+        allow_all_origins = "*" in self.cors_origins
+        if not allow_all_origins and origin not in self.cors_origins:
+            return {}
+
+        headers = {"access-control-expose-headers": "*"}
+
+        # A wildcard policy answers "*" — except with credentials enabled,
+        # where the spec requires an explicit origin. This is exactly the
+        # branch CORSMiddleware takes in `allow_explicit_origin`.
+        if allow_all_origins and not self.cors_allow_credentials:
+            headers["access-control-allow-origin"] = "*"
+        else:
+            headers["access-control-allow-origin"] = origin
+            headers["vary"] = "Origin"
+
+        if self.cors_allow_credentials:
+            headers["access-control-allow-credentials"] = "true"
+
+        return headers
 
     def openeo_exception_handler(
         self, request: Request, exc: OpenEOException
@@ -72,6 +124,7 @@ class ExceptionHandler:
         return JSONResponse(
             status_code=exc.status_code,
             content=exc.to_dict(),
+            headers=self._cors_headers(request),
         )
 
     def validation_exception_handler(
@@ -85,6 +138,7 @@ class ExceptionHandler:
                 "code": "InvalidRequest",
                 "message": str(exc),
             },
+            headers=self._cors_headers(request),
         )
 
     def http_exception_handler(
@@ -98,6 +152,7 @@ class ExceptionHandler:
                 "code": "Internal" if exc.status_code >= 500 else "InvalidRequest",
                 "message": exc.detail,
             },
+            headers=self._cors_headers(request),
         )
 
     def general_exception_handler(
@@ -120,6 +175,7 @@ class ExceptionHandler:
                     "code": "InvalidRequest",
                     "message": str(exc),
                 },
+                headers=self._cors_headers(request),
             )
         return JSONResponse(
             status_code=500,
@@ -127,6 +183,7 @@ class ExceptionHandler:
                 "code": "Internal",
                 "message": f"Server error: {exc}",
             },
+            headers=self._cors_headers(request),
         )
 
 
